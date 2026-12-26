@@ -855,3 +855,83 @@ async fn decode_loop() {
     }
     assert_eq!(WORDS_IN_README, count);
 }
+
+struct CountingReader<'a> {
+    data: &'a [u8],
+    reads: usize,
+    largest_buffer: usize,
+}
+
+impl<'a> CountingReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        CountingReader {
+            data,
+            reads: 0,
+            largest_buffer: 0,
+        }
+    }
+
+    fn next(&mut self, space: usize) -> &'a [u8] {
+        self.reads += 1;
+        self.largest_buffer = self.largest_buffer.max(space);
+        let (read, rest) = self.data.split_at(space.min(self.data.len()));
+        self.data = rest;
+        read
+    }
+}
+
+impl tokio::io::AsyncRead for CountingReader<'_> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let read = self.next(buf.remaining());
+        buf.put_slice(read);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl futures::io::AsyncRead for CountingReader<'_> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut [u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        let read = self.next(buf.len());
+        buf[..read.len()].copy_from_slice(read);
+        std::task::Poll::Ready(Ok(read.len()))
+    }
+}
+
+#[tokio::test]
+async fn decode_tokio_reads_several_messages_at_once() {
+    let data = vec![0; 100 * 100];
+    let mut read = CountingReader::new(&data);
+    let mut decoder = combine::stream::Decoder::<_, combine::stream::PointerOffset<[u8]>>::new();
+    for _ in 0..100 {
+        let len = combine::decode_tokio!(
+            decoder,
+            read,
+            take(100).map(|bytes: &[u8]| bytes.len()),
+            |input, _position| combine::easy::Stream::from(input),
+        );
+        assert_eq!(len.ok(), Some(100));
+    }
+    assert!(read.reads <= 3, "{} reads", read.reads);
+}
+
+#[tokio::test]
+async fn decode_futures_03_clears_a_limited_buffer() {
+    let data = vec![0; 1_000_000];
+    let mut read = CountingReader::new(&data);
+    let mut decoder = combine::stream::Decoder::<_, combine::stream::PointerOffset<[u8]>>::new();
+    let len = combine::decode_futures_03!(
+        decoder,
+        read,
+        take(1_000_000).map(|bytes: &[u8]| bytes.len()),
+        |input, _position| combine::easy::Stream::from(input),
+    );
+    assert_eq!(len.ok(), Some(1_000_000));
+    assert!(read.largest_buffer <= 8 * 1024);
+}

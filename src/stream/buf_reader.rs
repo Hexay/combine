@@ -222,15 +222,6 @@ where
     }
 
     fn extend_buf<'a>(&'a mut self, read: Pin<&'a mut R>) -> ExtendBuf<'a, Self, R> {
-        if !self.0.has_remaining_mut() {
-            self.0.reserve(8 * 1024);
-        }
-        // Copy of tokio's read_buf method (but it has to force initialize the buffer)
-        let bs = self.0.chunk_mut();
-
-        for i in 0..bs.len() {
-            bs.write_byte(i, 0);
-        }
         ExtendBuf { buffer: self, read }
     }
 }
@@ -245,10 +236,29 @@ where
         cx: &mut Context<'_>,
         read: Pin<&mut R>,
     ) -> Poll<io::Result<usize>> {
-        if !self.0.has_remaining_mut() {
-            self.0.reserve(8 * 1024);
-        }
+        reserve_if_full(&mut self.0);
         read.poll_read_buf(cx, &mut Bytes05(&mut self.0))
+    }
+}
+
+#[cfg(any(
+    feature = "futures-03",
+    feature = "tokio-02",
+    feature = "tokio-03",
+    feature = "tokio"
+))]
+const READ_SIZE: usize = 8 * 1024;
+
+// `BytesMut` grows on demand, so `has_remaining_mut` is always true.
+#[cfg(any(
+    feature = "futures-03",
+    feature = "tokio-02",
+    feature = "tokio-03",
+    feature = "tokio"
+))]
+fn reserve_if_full(buf: &mut BytesMut) {
+    if buf.capacity() == buf.len() {
+        buf.reserve(READ_SIZE);
     }
 }
 
@@ -283,9 +293,7 @@ fn tokio_03_read_buf(
     read: Pin<&mut impl tokio_03_dep::io::AsyncRead>,
     bs: &mut bytes::BytesMut,
 ) -> Poll<io::Result<usize>> {
-    if !bs.has_remaining_mut() {
-        bs.reserve(8 * 1024);
-    }
+    reserve_if_full(bs);
 
     let mut buf = tokio_03_to_read_buf(bs);
     ready!(read.poll_read(cx, &mut buf))?;
@@ -316,9 +324,7 @@ fn tokio_read_buf(
     cx: &mut Context<'_>,
     bs: &mut bytes::BytesMut,
 ) -> Poll<io::Result<usize>> {
-    if !bs.has_remaining_mut() {
-        bs.reserve(8 * 1024);
-    }
+    reserve_if_full(bs);
 
     tokio_util::io::poll_read_buf(read, cx, bs)
 }
@@ -417,9 +423,7 @@ where
     ) -> Poll<io::Result<usize>> {
         let me = read.project();
 
-        if !me.buf.has_remaining_mut() {
-            me.buf.reserve(8 * 1024);
-        }
+        reserve_if_full(me.buf);
         tokio_02_dep::io::AsyncRead::poll_read_buf(me.inner, cx, &mut Bytes05(me.buf))
     }
 }
@@ -473,19 +477,8 @@ where
 
     fn extend_buf<'a>(
         &'a mut self,
-        mut read: Pin<&'a mut BufReader<R>>,
+        read: Pin<&'a mut BufReader<R>>,
     ) -> ExtendBuf<'a, Self, BufReader<R>> {
-        let me = read.as_mut().project();
-
-        if !me.buf.has_remaining_mut() {
-            me.buf.reserve(8 * 1024);
-        }
-        // Copy of tokio's read_buf method (but it has to force initialize the buffer)
-        let bs = me.buf.chunk_mut();
-
-        for i in 0..bs.len() {
-            bs.write_byte(i, 0);
-        }
         ExtendBuf { buffer: self, read }
     }
 }
@@ -501,9 +494,12 @@ where
 {
     // Copy of tokio's read_buf method (but it has to force initialize the buffer)
     let n = {
+        reserve_if_full(buf);
         let bs = buf.chunk_mut();
+        let len = bs.len().min(READ_SIZE);
+        let bs = &mut bs[..len];
         // preinit the buffer
-        for i in 0..bs.len() {
+        for i in 0..len {
             bs.write_byte(i, 0);
         }
 
