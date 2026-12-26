@@ -810,6 +810,18 @@ fn decode_async_std() {
 }
 
 #[tokio::test]
+async fn decode_futures_03_without_input_stream() {
+    let mut read = futures::io::Cursor::new(b"12 ");
+    let mut decoder = combine::stream::Decoder::<_, combine::stream::PointerOffset<[u8]>>::new();
+    let len = combine::decode_futures_03!(
+        decoder,
+        read,
+        take_while1(|b: u8| b.is_ascii_digit()).map(|bytes: &[u8]| bytes.len()),
+    );
+    assert_eq!(len.ok(), Some(2));
+}
+
+#[tokio::test]
 async fn decode_loop() {
     use tokio::fs::File;
 
