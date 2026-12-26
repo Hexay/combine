@@ -592,7 +592,7 @@ where
                 result
             }
             TakeRange::NotFound(next_offset) => {
-                *offset = next_offset;
+                *offset += next_offset;
 
                 let range = input.range();
                 let _ = input.uncons_range(range.len());
@@ -615,7 +615,7 @@ where
 ///
 /// If partial parsing is used the `TakeRange` enum can be returned instead of `Option`. By
 /// returning `TakeRange::NotFound(n)` it indicates that the input can skip ahead until `n`
-/// when parsing is next resumed.
+/// (counted from the start of the range that `searcher` got) when parsing is next resumed.
 ///
 /// See [`take_until_bytes`](../byte/fn.take_until_bytes.html) for a usecase.
 pub fn take_fn<F, R, Input>(searcher: F) -> TakeFn<F, Input>
@@ -731,6 +731,32 @@ mod tests {
         let mut parser = range("hello");
         let result = parser.parse("hell\u{00EE} world");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn take_fn_searches_only_new_input() {
+        let data = b"aaaabbbbccccdddd\n";
+        let mut searched = Vec::new();
+        let mut state = Default::default();
+        {
+            let mut parser = take_fn(|input: &[u8]| {
+                searched.push(input.len());
+                match input.iter().position(|&b| b == b'\n') {
+                    Some(i) => TakeRange::Found(i),
+                    None => TakeRange::NotFound(input.len()),
+                }
+            });
+            for end in [4, 8, 12, 16] {
+                let mut input = crate::stream::PartialStream(&data[..end]);
+                assert!(parser.parse_with_state(&mut input, &mut state).is_err());
+            }
+            let mut input = crate::stream::PartialStream(&data[..]);
+            assert_eq!(
+                parser.parse_with_state(&mut input, &mut state),
+                Ok(&data[..16])
+            );
+        }
+        assert_eq!(searched, [4, 4, 4, 4, 1]);
     }
 
     #[test]
